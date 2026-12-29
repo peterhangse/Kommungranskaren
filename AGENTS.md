@@ -13,5 +13,5 @@
   PDF-dokumentsökare — håll fokus.
 - `plotly` är närvarande men OANVÄND i requirements — bygg inte tester som
   antar att den renderar grafer.
-- Ingen automatisk test-suite idag: verifiera manuellt i Streamlit-UI
-  (t.ex. import av demo_data.csv → analys → export).
+- Kör `python -m unittest discover tests` efter varje ändring, och verifiera
+  AI-svaren manuellt i Streamlit-UI (t.ex. import av demo_data.csv → analys → export).

@@ -25,6 +25,7 @@ from modules.data_cleaner import (
     auto_clean, categorize_accounts, flag_interesting_accounts, extract_year_month
 )
 from modules.analyzer import analyze_transactions, ai_analyze_flags, generate_summary, search_transactions
+from modules.minne import en_gang
 from modules.exporter import (
     export_to_csv, export_to_excel, export_flags_to_markdown, 
     generate_factbox, create_download_buttons
@@ -58,6 +59,10 @@ if 'summary' not in st.session_state:
 if 'chat_history' not in st.session_state:
     st.session_state.chat_history = []
 
+# Counts the imports, so export files are rebuilt when the data is new
+if 'import_nr' not in st.session_state:
+    st.session_state.import_nr = 0
+
 
 # Sidebar navigation
 st.sidebar.title("🔍 Granskning-Coach")
@@ -79,13 +84,21 @@ page = st.sidebar.radio(
 # Show data status in sidebar
 st.sidebar.markdown("---")
 st.sidebar.subheader("Status")
+status_box = st.sidebar.empty()
 
-if st.session_state.data is not None:
-    st.sidebar.success(f"✅ {len(st.session_state.data):,} transaktioner")
-    if st.session_state.flags:
-        st.sidebar.warning(f"⚠️ {len(st.session_state.flags)} varningsflaggor")
-else:
-    st.sidebar.info("Ingen data importerad")
+
+def show_status():
+    """Show the data status. Also called when a click has changed the data."""
+    with status_box.container():
+        if st.session_state.data is not None:
+            st.success(f"✅ {len(st.session_state.data):,} transaktioner")
+            if st.session_state.flags:
+                st.warning(f"⚠️ {len(st.session_state.flags)} varningsflaggor")
+        else:
+            st.info("Ingen data importerad")
+
+
+show_status()
 
 st.sidebar.markdown("---")
 st.sidebar.caption("v1.0 | Karlshamn-granskning")
@@ -235,18 +248,22 @@ elif page == "Begäran":
                         date_range=(from_date, to_date) if from_date and to_date else None,
                         specific_accounts=account_codes if account_codes else None
                     )
-                
-                st.text_area("Genererad begäran", letter, height=400)
-                
-                # Copy button
-                st.download_button(
-                    "📋 Ladda ner som textfil",
-                    data=letter,
-                    file_name=f"begaran_{company.replace(' ', '_')}.txt",
-                    mime="text/plain"
-                )
+                st.session_state.letter = (company, letter)
             else:
                 st.warning("Ange bolagsnamn och välj minst en typ av handling.")
+        
+        # Saved, so the letter is still there after the next click
+        if 'letter' in st.session_state:
+            letter_company, letter = st.session_state.letter
+            st.text_area("Genererad begäran", letter, height=400)
+            
+            # Copy button
+            st.download_button(
+                "📋 Ladda ner som textfil",
+                data=letter,
+                file_name=f"begaran_{letter_company.replace(' ', '_')}.txt",
+                mime="text/plain"
+            )
     
     st.markdown("---")
     st.info("""
@@ -306,7 +323,7 @@ elif page == "Import":
             
             # Show preview
             st.subheader("Förhandsvisning")
-            st.dataframe(df.head(10), use_container_width=True)
+            st.dataframe(df.head(10), width='stretch')
             
             # Auto-detect columns
             st.subheader("Kolumnmappning")
@@ -371,13 +388,20 @@ elif page == "Import":
                         cleaned_df = extract_year_month(cleaned_df, st.session_state.column_mapping['datum'])
                     
                     st.session_state.data = cleaned_df
+                    st.session_state.import_nr += 1
+                    # The flags point at rows in the previous file
+                    st.session_state.flags = []
+                    st.session_state.summary = {}
+                    st.session_state.pop('transaction_analysis', None)
+                
+                show_status()
                 
                 st.success(f"✅ Importerade {len(cleaned_df):,} transaktioner!")
                 st.balloons()
                 
                 # Show cleaned preview
                 st.subheader("Rensad data")
-                st.dataframe(cleaned_df.head(20), use_container_width=True)
+                st.dataframe(cleaned_df.head(20), width='stretch')
 
 
 # ============================================================================
@@ -417,6 +441,7 @@ elif page == "Analys":
             st.session_state.flags = flags
             summary = generate_summary(df, flags, st.session_state.column_mapping)
             st.session_state.summary = summary
+        show_status()
         
         st.success(f"Analys klar! Hittade {len(flags)} varningsflaggor.")
     
@@ -436,7 +461,7 @@ elif page == "Analys":
                     
                     # Show sample transactions
                     sample_df = df.iloc[flag.transaktioner[:10]]
-                    st.dataframe(sample_df, use_container_width=True)
+                    st.dataframe(sample_df, width='stretch')
     
     st.markdown("---")
     
@@ -468,7 +493,7 @@ elif page == "Analys":
         )
         
         st.write(f"Hittade {len(results):,} transaktioner")
-        st.dataframe(results, use_container_width=True)
+        st.dataframe(results, width='stretch')
 
 
 # ============================================================================
@@ -481,12 +506,17 @@ elif page == "Korsreferens":
     Letar efter ägarstruktur, styrelsemedlemmar och eventuella varningsflaggor.
     """)
     
+    def choose_supplier(name: str):
+        """Put the supplier in the text field, so the search button uses it."""
+        st.session_state.company_name = name
+    
     col1, col2 = st.columns([1, 2])
     
     with col1:
         company_name = st.text_input(
             "Företagsnamn",
-            placeholder="T.ex. 'ABC Konsult AB'"
+            placeholder="T.ex. 'ABC Konsult AB'",
+            key="company_name"
         )
         
         # Show frequent suppliers if data is loaded
@@ -496,22 +526,30 @@ elif page == "Korsreferens":
             top_suppliers = st.session_state.data[lev_col].value_counts().head(10)
             
             for supplier, count in top_suppliers.items():
-                if st.button(f"{supplier} ({count})", key=f"sup_{supplier}"):
-                    company_name = supplier
+                st.button(
+                    f"{supplier} ({count})",
+                    key=f"sup_{supplier}",
+                    on_click=choose_supplier,
+                    args=(str(supplier),)
+                )
     
     with col2:
         if st.button("Sök leverantör", type="primary") and company_name:
             with st.spinner(f"Söker information om {company_name}..."):
                 result = st.session_state.coach.research_supplier(company_name)
-            
-            st.markdown("### Sökresultat")
-            st.markdown(result)
+            st.session_state.supplier_result = (company_name, result)
             
             # Add to history
             st.session_state.chat_history.append({
                 "question": f"Leverantörssökning: {company_name}",
                 "answer": result
             })
+        
+        # Saved, so the result is still there after the next click
+        if 'supplier_result' in st.session_state:
+            searched_name, result = st.session_state.supplier_result
+            st.markdown(f"### Sökresultat för {searched_name}")
+            st.markdown(result)
     
     st.markdown("---")
     
@@ -530,7 +568,7 @@ elif page == "Korsreferens":
         )
         
         selected_row = st.session_state.data.iloc[row_index]
-        st.dataframe(pd.DataFrame([selected_row]), use_container_width=True)
+        st.dataframe(pd.DataFrame([selected_row]), width='stretch')
         
         if st.button("Analysera denna transaktion"):
             # Build transaction dict
@@ -545,7 +583,10 @@ elif page == "Korsreferens":
             
             with st.spinner("Analyserar transaktion..."):
                 analysis = st.session_state.coach.analyze_transaction(transaction_data)
-            
+            st.session_state.transaction_analysis = (row_index, analysis)
+        
+        analyzed_row, analysis = st.session_state.get('transaction_analysis', (None, ''))
+        if analyzed_row == row_index:
             st.markdown("### Analys")
             st.markdown(analysis)
 
@@ -563,13 +604,14 @@ elif page == "Export":
     df = st.session_state.data
     flags = st.session_state.flags
     summary = st.session_state.summary
+    import_nr = st.session_state.import_nr
     
     st.subheader("Exportera transaktionsdata")
     
     col1, col2, col3 = st.columns(3)
     
     with col1:
-        csv_buffer, csv_name = export_to_csv(df)
+        csv_buffer, csv_name = en_gang('csv', import_nr, lambda: export_to_csv(df))
         st.download_button(
             "📥 Ladda ner CSV",
             data=csv_buffer,
@@ -578,7 +620,8 @@ elif page == "Export":
         )
     
     with col2:
-        excel_buffer, excel_name = export_to_excel(df)
+        with st.spinner("Förbereder Excel-filen..."):
+            excel_buffer, excel_name = en_gang('excel', import_nr, lambda: export_to_excel(df))
         st.download_button(
             "📥 Ladda ner Excel",
             data=excel_buffer,
@@ -591,7 +634,10 @@ elif page == "Export":
         if 'intressant' in df.columns:
             flagged_df = df[df['intressant'] == True]
             if len(flagged_df) > 0:
-                flagged_buffer, flagged_name = export_to_csv(flagged_df, "känsliga_transaktioner.csv")
+                flagged_buffer, flagged_name = en_gang(
+                    'flagged_csv', import_nr,
+                    lambda: export_to_csv(flagged_df, "känsliga_transaktioner.csv")
+                )
                 st.download_button(
                     "📥 Endast känsliga konton",
                     data=flagged_buffer,

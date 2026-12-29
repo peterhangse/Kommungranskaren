@@ -10,6 +10,13 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+MODEL = "claude-sonnet-5-6"
+# The model's thinking counts towards the limit, so leave room for it
+MAX_TOKENS = 16000
+# A long web search can be paused by the API and then has to be resumed
+MAX_RESUMES = 3
+
+
 class GranskningsCoach:
     """
     AI coach that helps journalists investigate municipal company finances.
@@ -23,10 +30,10 @@ class GranskningsCoach:
         Args:
             knowledge_path: Path to knowledge base directory (markdown files)
         """
-        self.client = anthropic.Anthropic(
-            api_key=os.getenv("ANTHROPIC_API_KEY")
-        )
-        self.model = "claude-sonnet-4-20250514"
+        api_key = os.getenv("ANTHROPIC_API_KEY")
+        self.has_key = bool(api_key)
+        self.client = anthropic.Anthropic(api_key=api_key)
+        self.model = MODEL
         self.knowledge_base = ""
         
         if knowledge_path:
@@ -80,6 +87,42 @@ Om du inte är säker på något, be om mer information eller föreslå hur anv�
             return f"{base_prompt}\n\n# KUNSKAPSBAS\n\n{self.knowledge_base}"
         return base_prompt
     
+    def _send(self, messages: list, **options) -> str:
+        """
+        Send messages to Claude and return the text of the answer.
+        
+        Args:
+            messages: Messages for the API
+            options: Other fields in the request, e.g. system or tools
+            
+        Returns:
+            The answer, or a message in Swedish that explains why there is none
+        """
+        if not self.has_key:
+            return "AI-funktionerna är avstängda. Lägg till ANTHROPIC_API_KEY i filen .env och starta om."
+        
+        text = ""
+        for _ in range(MAX_RESUMES + 1):
+            response = self.client.messages.create(
+                model=self.model,
+                max_tokens=MAX_TOKENS,
+                messages=messages,
+                **options
+            )
+            # The answer can start with thinking blocks, and citations split the text
+            text += "".join(block.text for block in response.content if block.type == "text")
+            if response.stop_reason != "pause_turn":
+                break
+            messages = messages + [{"role": "assistant", "content": response.content}]
+            if response.container:
+                options["container"] = response.container.id
+        
+        if response.stop_reason == "refusal":
+            return "AI-tjänsten avböjde frågan. Formulera om den och försök igen."
+        if response.stop_reason in ("max_tokens", "pause_turn"):
+            text += "\n\n*Svaret blev avklippt. Ställ en smalare fråga för att få hela.*"
+        return text
+    
     def ask(self, question: str, context: str = "") -> str:
         """
         Ask the coach a question about municipal finances or investigation.
@@ -105,13 +148,7 @@ Om du inte är säker på något, be om mer information eller föreslå hur anv�
             })
         
         try:
-            response = self.client.messages.create(
-                model=self.model,
-                max_tokens=2048,
-                system=self._get_system_prompt(),
-                messages=messages
-            )
-            return response.content[0].text
+            return self._send(messages, system=self._get_system_prompt())
         except anthropic.APIError as e:
             return f"Fel vid anrop till AI: {str(e)}"
     
@@ -137,27 +174,15 @@ Fokusera särskilt på eventuella kopplingar till Karlshamns kommun eller kommun
 Var tydlig med källorna för din information."""
 
         try:
-            response = self.client.messages.create(
-                model=self.model,
-                max_tokens=4096,
+            result = self._send(
+                [{"role": "user", "content": search_prompt}],
                 tools=[{
-                    "type": "web_search_20250305",
+                    "type": "web_search_20260318",
                     "name": "web_search",
                     "max_uses": 5
-                }],
-                messages=[{
-                    "role": "user",
-                    "content": search_prompt
                 }]
             )
-            
-            # Extract text from response
-            result_parts = []
-            for block in response.content:
-                if hasattr(block, 'text'):
-                    result_parts.append(block.text)
-            
-            return "\n".join(result_parts) if result_parts else "Ingen information hittades."
+            return result or "Ingen information hittades."
             
         except anthropic.APIError as e:
             return f"Fel vid leverantörssökning: {str(e)}"

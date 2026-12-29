@@ -1,16 +1,20 @@
 """
 File handler for uploading and parsing Excel, CSV, and PDF files.
 """
+import hashlib
 import pandas as pd
 import io
 from pathlib import Path
-from typing import Optional, Union
+from typing import Optional
 import streamlit as st
+
+from modules.minne import en_gang
 
 
 def handle_upload(uploaded_file) -> Optional[pd.DataFrame]:
     """
     Handle file upload and return parsed DataFrame.
+    The file is only parsed once, not on every click on the page.
     
     Args:
         uploaded_file: Streamlit UploadedFile object
@@ -24,12 +28,15 @@ def handle_upload(uploaded_file) -> Optional[pd.DataFrame]:
     file_name = uploaded_file.name.lower()
     
     try:
+        content = uploaded_file.getvalue()
+        file_id = (file_name, hashlib.sha256(content).hexdigest())
+        
         if file_name.endswith('.xlsx') or file_name.endswith('.xls'):
-            return parse_excel(uploaded_file)
+            return parse_excel(content, file_id)
         elif file_name.endswith('.csv'):
-            return parse_csv(uploaded_file)
+            return en_gang('tabell', file_id, lambda: parse_csv(content))
         elif file_name.endswith('.pdf'):
-            return parse_pdf(uploaded_file)
+            return parse_pdf(content, file_id)
         else:
             st.error(f"Filformatet stöds ej: {Path(uploaded_file.name).suffix}")
             return None
@@ -38,23 +45,33 @@ def handle_upload(uploaded_file) -> Optional[pd.DataFrame]:
         return None
 
 
-def parse_excel(file) -> pd.DataFrame:
+def parse_excel(content: bytes, file_id: tuple) -> pd.DataFrame:
     """
     Parse Excel file, handling multiple sheets intelligently.
     
     Args:
-        file: File-like object or path
+        content: The content of the file
+        file_id: Identifies the file, so each sheet is only read once
         
     Returns:
         Combined DataFrame from all relevant sheets
     """
-    # Read all sheets
-    xlsx = pd.ExcelFile(file)
-    sheet_names = xlsx.sheet_names
+    def open_file() -> pd.ExcelFile:
+        return pd.ExcelFile(io.BytesIO(content))
+    
+    def read_one(sheet: str) -> pd.DataFrame:
+        return en_gang('tabell', (file_id, sheet), lambda: open_file().parse(sheet))
+    
+    def read_and_combine(sheets: list) -> pd.DataFrame:
+        xlsx = open_file()
+        dfs = [xlsx.parse(sheet).assign(_källa_ark=sheet) for sheet in sheets]
+        return pd.concat(dfs, ignore_index=True)
+    
+    sheet_names = en_gang('ark', file_id, lambda: open_file().sheet_names)
     
     if len(sheet_names) == 1:
         # Single sheet - read directly
-        df = pd.read_excel(file, sheet_name=0)
+        df = read_one(sheet_names[0])
     else:
         # Multiple sheets - try to find transaction data
         st.info(f"Filen innehåller {len(sheet_names)} ark: {', '.join(sheet_names)}")
@@ -70,12 +87,7 @@ def parse_excel(file) -> pd.DataFrame:
         
         if relevant_sheets:
             # Combine relevant sheets
-            dfs = []
-            for sheet in relevant_sheets:
-                sheet_df = pd.read_excel(file, sheet_name=sheet)
-                sheet_df['_källa_ark'] = sheet
-                dfs.append(sheet_df)
-            df = pd.concat(dfs, ignore_index=True)
+            df = en_gang('tabell', file_id, lambda: read_and_combine(relevant_sheets))
             st.success(f"Läste in {len(relevant_sheets)} relevanta ark")
         else:
             # Let user choose
@@ -84,17 +96,17 @@ def parse_excel(file) -> pd.DataFrame:
                 sheet_names,
                 key="sheet_selector"
             )
-            df = pd.read_excel(file, sheet_name=selected)
+            df = read_one(selected)
     
     return df
 
 
-def parse_csv(file, encoding: str = None) -> pd.DataFrame:
+def parse_csv(content: bytes, encoding: str = None) -> pd.DataFrame:
     """
     Parse CSV file with encoding detection.
     
     Args:
-        file: File-like object
+        content: The content of the file
         encoding: Optional encoding override
         
     Returns:
@@ -102,9 +114,6 @@ def parse_csv(file, encoding: str = None) -> pd.DataFrame:
     """
     # Try common Swedish encodings
     encodings = [encoding] if encoding else ['utf-8', 'latin-1', 'cp1252', 'iso-8859-1']
-    
-    # Read file content once
-    content = file.read()
     
     for enc in encodings:
         try:
@@ -126,13 +135,14 @@ def parse_csv(file, encoding: str = None) -> pd.DataFrame:
     )
 
 
-def parse_pdf(file) -> pd.DataFrame:
+def parse_pdf(content: bytes, file_id: tuple) -> pd.DataFrame:
     """
     Extract tabular data from PDF file.
     Uses PyPDF2 for text extraction and attempts to parse tables.
     
     Args:
-        file: File-like object
+        content: The content of the file
+        file_id: Identifies the file, so the text is only extracted once
         
     Returns:
         DataFrame (may be empty if no tables found)
@@ -143,15 +153,11 @@ def parse_pdf(file) -> pd.DataFrame:
         st.error("PyPDF2 behövs för PDF-import. Installera med: pip install PyPDF2")
         return pd.DataFrame()
     
-    reader = PdfReader(file)
+    def extract() -> str:
+        texts = [page.extract_text() for page in PdfReader(io.BytesIO(content)).pages]
+        return "\n".join(text for text in texts if text)
     
-    all_text = []
-    for page in reader.pages:
-        text = page.extract_text()
-        if text:
-            all_text.append(text)
-    
-    full_text = "\n".join(all_text)
+    full_text = en_gang('pdf', file_id, extract)
     
     # Try to identify tabular structure
     lines = full_text.split('\n')

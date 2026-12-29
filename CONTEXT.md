@@ -10,7 +10,8 @@ och "Coach"-chat över hela materialet.
 
 - **Python 3 + Streamlit** (`streamlit run app.py`). Kräver `ANTHROPIC_API_KEY`
   i `app/.env`.
-- **anthropic** claude-sonnet-4 + web_search; **pandas + openpyxl + xlsxwriter**
+- **anthropic** claude-sonnet-5-6 + web_search (modellen står i `MODEL` i
+  `modules/claude_coach.py`); **pandas + openpyxl + xlsxwriter**
   (Excel), **PyPDF2** (PDF-texting), **sqlite3 in-memory** (är Relational DB
   byggd i kod varje session). **plotly ligger i requirements men används INTE**
   — död dependency.
@@ -22,6 +23,8 @@ och "Coach"-chat över hela materialet.
 ```
 app.py          — EN enda Streamlit-file med alla sidor inline (45 sidolöp)
 modules/        — hjälpmoduler (excel-import, clean, analys)
+modules/minne.py — en_gang(): sparar långsamt arbete i sessionen
+tests/          — prov utan nät, webbläsare och riktig AI
 prompts/        — mappar till "undersidor"-fraser (dead/deprecated enligt rapport)
 knowledge/*.md  — prompts-innehåll som injiceras i körningen (race-condition-lösning)
 demo_data.csv   — demo-transaktionsdata
@@ -43,7 +46,12 @@ demo_data.csv   — demo-transaktionsdata
 
 - Databasen skapas/skickas i minne per session — **INGEN permanent
   lagring**. `SSE`/session-state lagrar filtreringsval.
-- `streamlit rerun` på varje widget-värde; allt sker i app-processen.
+- `streamlit rerun` på varje widget-värde; allt sker i app-processen. Därför görs
+  långsamt arbete en gång med `en_gang(namn, underlag, bygg)`: filen läses en gång
+  per uppladdad fil och exportfilerna byggs en gång per import (`import_nr`).
+  `st.cache_data` används inte, eftersom den delas mellan alla sessioner.
+- AI-svaren (brev, leverantörssökning, transaktionsanalys) sparas i sessionen så att
+  de ligger kvar efter nästa klick. En ny import nollställer flaggor och analys.
 
 ## Köra / deploya
 
@@ -65,6 +73,7 @@ streamlit run app.py
   bort plötsligt om andra moduler beror.
 - Data spendras helt sessionellt — hotar SDD:arkiv ger behov av export.
 
-## Vet-läge
+## Prov
 
-Ingen automatisk test-suite; manuell verifiering via Streamlit-UI.
+`python -m unittest discover tests` kör hela appen med Streamlits AppTest och en
+låtsad AI-klient. Anropen till den riktiga AI-tjänsten provas för hand.
